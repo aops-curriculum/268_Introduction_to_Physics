@@ -44,19 +44,45 @@
 (() => {
   'use strict';
 
-  // ── Design constants (all layout in 400×468 design units) ──────────────
-  const W = 384, H = 468;
+  // ── URL parameters ──────────────────────────────────────────────────────
+  //   k1=<N/m>     spring constant (3 to 12)
+  //   zoom=1       zoom/pan controls and reference lines
+  //   drop=<cm>    taller stand: the unstretched spring's free end hangs this
+  //                far above the shelf (40 to 120; without it the stand is the
+  //                standard one, 49 cm)
+  //   ruler=<cm>   ruler length (30 to 150; standard 90)
+  //   damp=<1/s>   damping rate (0 to 2; standard 0.14; 0 = never dies down)
+  const qs = new URLSearchParams(location.search);
+  const qnum = (name, lo, hi) => {
+    const v = qs.has(name) ? parseFloat(qs.get(name)) : NaN;
+    return isFinite(v) ? Math.min(hi, Math.max(lo, v)) : null;
+  };
+
+  // ── Design constants (all layout in 384×468 design units) ──────────────
   const PXCM = 4.2;                 // canvas px per simulated cm
   const ANCHOR_Y = 32;              // springs hang from here (bar bottom)
   const L0 = 50;                    // natural length of each spring, cm
-  const FLOOR_Y = 448;              // shelf top
+  const DROP_CM = qnum('drop', 40, 120);          // null = standard stand
+  const TALL = DROP_CM !== null;
+  const RULER_Q = qnum('ruler', 30, 150);
+  const RULER_CM = RULER_Q === null ? 90 : Math.round(RULER_Q);
+  const RUL_PAD = RULER_Q === null ? 12 : 20;     // blank strip below the last mark
+  // Shelf top. Standard: 448, which puts the shelf 49.05 cm below the free end.
+  const FLOOR_Y = TALL ? ANCHOR_Y + (L0 + DROP_CM) * PXCM : 448;
+  // The tall stand leaves room below the shelf for a ruler zeroed at the
+  // spring's free end to run past the shelf.
+  const W = 384;
+  const H = TALL
+    ? Math.ceil(FLOOR_Y + Math.max(20, (RULER_CM - DROP_CM) * PXCM + RUL_PAD + 10))
+    : 468;
   const G = 9.8;                    // m/s^2
   const K_MIN = 3, K_MAX = 12;      // N/m, "Small".."Large"
   // Default spring constant calibrated so the 100 g cylinder stretches the
   // spring exactly 14.70 cm (the class histogram's modal 14.5–15.0 cm bin):
   // k = mg/x = 0.100 * 9.8 / 0.147 = 6.6667 N/m.
   const K_DEFAULT = 0.100 * G / 0.147;
-  const DAMP = 0.14;                // s^-1: light damping, a = g - (k/m)x - DAMP*v
+  const DAMP_Q = qnum('damp', 0, 2);
+  const DAMP = DAMP_Q === null ? 0.14 : DAMP_Q;   // s^-1: light damping, a = g - (k/m)x - DAMP*v
   const DT = 1 / 240;               // fixed physics substep, s
   const SLOW_FACTOR = 0.25;         // "Slow" radio time scale
   const HOOK_H = 8;                 // px between a mass's hook top and body top
@@ -65,7 +91,6 @@
   const MIN_EXT = -0.42;            // m, max compression (spring >= 8 cm long)
 
   // ── URL parameter: ?k1=<N/m> (spring constant) ─────────────────────────
-  const qs = new URLSearchParams(location.search);
   const parseK = name => {
     const v = parseFloat(qs.get(name));
     return isFinite(v) ? Math.min(K_MAX, Math.max(K_MIN, v)) : K_DEFAULT;
@@ -99,12 +124,12 @@
 
   // ── UI state ────────────────────────────────────────────────────────────
   const ruler = { x: 50, y: 54 };
-  const RUL_W = 38, RUL_LEN = 90 * PXCM, RUL_H = RUL_LEN + 12;
+  const RUL_W = 38, RUL_LEN = RULER_CM * PXCM, RUL_H = RUL_LEN + RUL_PAD;
   let paused = false, hintDone = false;
   let drag = null;
 
   // ── Control geometry ────────────────────────────────────────────────────
-  const RESET = { x: 364, y: 430, r: 15 };
+  const RESET = { x: 364, y: FLOOR_Y - 18, r: 15 };
 
   // ── Helpers ─────────────────────────────────────────────────────────────
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -145,7 +170,7 @@
   const ctx = canvas.getContext('2d');
   const zoomBar = document.getElementById('zoom-bar');
   if (_zoomMode) { zoomBar.style.display = 'flex'; }
-  let scale = 1, dpr = 1;
+  let scale = 1, dpr = 1, offX = 0;
   function fit() {
     dpr = window.devicePixelRatio || 1;
     const cw = canvas.clientWidth, ch = canvas.clientHeight;
@@ -153,7 +178,10 @@
     canvas.width  = Math.round(cw * dpr);
     canvas.height = Math.round(ch * dpr);
     scale = cw / W;
-    if (_zoomMode) { zoomBar.style.top = Math.round(34 * scale) + 'px'; zoomBar.style.left = '0px'; }
+    // The tall stand has no fixed frame shape, so fit the whole scene into
+    // whatever window it gets and center it.
+    if (TALL) { scale = Math.min(cw / W, ch / H); offX = (cw - W * scale) / 2; }
+    if (_zoomMode) { zoomBar.style.top = Math.round(34 * scale) + 'px'; zoomBar.style.left = Math.round(offX) + 'px'; }
   }
   new ResizeObserver(fit).observe(canvas);
 
@@ -254,6 +282,7 @@
   // ── Pointer events ──────────────────────────────────────────────────────
   const toCanvas = e => {
     const r = canvas.getBoundingClientRect();
+    if (TALL) return [(e.clientX - r.left - offX) / scale, (e.clientY - r.top) / scale];
     return [(e.clientX - r.left) * W / r.width, (e.clientY - r.top) * H / r.height];
   };
   const toLocal = e => {
@@ -423,7 +452,7 @@
     ctx.strokeStyle = '#b9a868'; ctx.lineWidth = 1; ctx.stroke();
     const right = x + RUL_W;
     ctx.fillStyle = '#5d5132'; ctx.strokeStyle = '#5d5132'; ctx.textAlign = 'right';
-    for (let cm = 0; cm <= 90; cm++) {
+    for (let cm = 0; cm <= RULER_CM; cm++) {
       const ty = y + cm * PXCM;
       const len = (cm % 10 === 0) ? 13 : (cm % 5 === 0) ? 9.5 : 6;
       ctx.beginPath(); ctx.moveTo(right, ty); ctx.lineTo(right - len, ty);
@@ -518,22 +547,29 @@
 
   function draw() {
     const s = scale * dpr;
-    ctx.setTransform(s, 0, 0, s, 0, 0);
+    const ox = offX * dpr;          // 0 except on the tall stand in a wide window
+    if (TALL) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+    ctx.setTransform(s, 0, 0, s, ox, 0);
+    if (TALL) { ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip(); }
     ctx.clearRect(0, 0, W, H);
     ctx.fillStyle = '#f5f5f5'; ctx.fillRect(0, 0, W, H);
 
     if (_zoomMode) {
-      ctx.setTransform(s * zoom, 0, 0, s * zoom, -panX * s, -panY * s);
+      ctx.setTransform(s * zoom, 0, 0, s * zoom, ox - panX * s, -panY * s);
       drawBarAndShelf(); drawRefLines(); drawSpring(springs[0]); drawRuler();
       for (const i of massDrawOrder()) drawMass(masses[i], !!(drag && drag.type === 'mass' && drag.i === i));
       drawSnapHighlight();
-      ctx.setTransform(s, 0, 0, s, 0, 0);
+      ctx.setTransform(s, 0, 0, s, ox, 0);
     } else {
       drawBarAndShelf(); drawSpring(springs[0]); drawRuler();
       for (const i of massDrawOrder()) drawMass(masses[i], !!(drag && drag.type === 'mass' && drag.i === i));
       drawSnapHighlight();
     }
     drawReset();
+    if (TALL) ctx.restore();
     syncZoomControls();
   }
 
@@ -568,6 +604,7 @@
     unstretchedY() { return ANCHOR_Y + L0 * PXCM; },
     PXCM, ANCHOR_Y, L0,
     pause(p) { paused = !!p; },
+    state() { return { ext: springs[0].ext, v: springs[0].v, k: springs[0].k, damp: DAMP }; },
     setState(t) {
       const s = springs[0], m = masses[0];
       if (s.massIdx < 0) { s.massIdx = 0; m.attached = 0; hintDone = true; }
@@ -620,6 +657,32 @@
         "type": "toggle",
         "default": 0,
         "desc": "Enable zoom mode"
+    },
+    {
+        "name": "drop",
+        "type": "number",
+        "min": 40,
+        "max": 120,
+        "step": 1,
+        "desc": "Taller stand: height of the unstretched spring's free end above the shelf, in cm (blank = standard stand, 49 cm)"
+    },
+    {
+        "name": "ruler",
+        "type": "number",
+        "min": 30,
+        "max": 150,
+        "step": 10,
+        "default": 90,
+        "desc": "Ruler length (cm)"
+    },
+    {
+        "name": "damp",
+        "type": "number",
+        "min": 0,
+        "max": 2,
+        "step": 0.01,
+        "default": 0.14,
+        "desc": "Damping rate (1/s); 0 = oscillates forever"
     }
 ];
 
