@@ -57,13 +57,16 @@
 
     const C_SPRING = '#2b6fd6';
     const C_DISP   = '#1d9e54';
+    const C_APPLIED = '#d9730d';
 
     const state = {
       k: 200,
       appliedF: 0,
       x: 0,
       v: 0,
-      dragging: false
+      dragging: false,
+      values: false,     // ?values=1  : show numbers on the arrow labels
+      applied: false     // ?applied=1 : also draw the applied force
     };
 
     const xTarget = () => clampX(state.appliedF / state.k);
@@ -82,6 +85,8 @@
         if (isFinite(f)) state.appliedF = Math.max(-100, Math.min(100, f));
       }
       state.appliedF = Math.max(-100, Math.min(100, state.appliedF));
+      state.values  = p.has('values')  && p.get('values')  !== '0';
+      state.applied = p.has('applied') && p.get('applied') !== '0';
       state.x = xTarget();
       state.v = 0;
     }
@@ -261,13 +266,34 @@
       ctx.closePath(); ctx.fill();
     }
 
-    function label(text, x, y, color, align) {
+    function label(text, x, y, color, align, plate) {
       ctx.font = 'bold 13px "Segoe UI", system-ui, sans-serif';
       ctx.textAlign = align || 'center';
       ctx.textBaseline = 'middle';
+      if (plate) {
+        // A label that carries a number sits on a plate of the scene color, so the
+        // dashed line and the handle never show through the digits.
+        const w = ctx.measureText(text).width;
+        const x0 = align === 'left' ? x : align === 'right' ? x - w : x - w / 2;
+        ctx.fillStyle = '#f4f6f9';
+        ctx.fillRect(x0 - 3, y - 8, w + 6, 16);
+      }
       ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(244,246,249,0.9)';
       ctx.strokeText(text, x, y);
       ctx.fillStyle = color; ctx.fillText(text, x, y);
+    }
+
+    // ── Number formats for ?values=1 ────────────────────────
+    function fmtN(f) { return Math.round(Math.abs(f)) + ' N'; }
+    function fmtM(x) {
+      const r = Math.round(x * 1000) / 1000;
+      let t = Math.abs(r).toFixed(3);
+      if (t.endsWith('0')) t = t.slice(0, -1);          // 0.300 -> 0.30, 0.005 stays
+      return (r < 0 ? '\u2212' : '') + t + ' m';
+    }
+    function textW(text) {
+      ctx.font = 'bold 13px "Segoe UI", system-ui, sans-serif';
+      return ctx.measureText(text).width;
     }
 
     // ── Render ──────────────────────────────────────────────
@@ -279,11 +305,17 @@
       const dispMag = Math.abs(state.x) * SCALE;
       const dir = state.x >= 0 ? 1 : -1;
       const fLen = Math.min(MAXLEN, Math.abs(F) / 100 * MAXLEN);
+      // Rows under the rail. With ?values=1 they sit a few px lower and closer to their
+      // arrows, so a label's plate clears the handle above it and the arrow above it.
+      const V = state.values;
+      const forceY = RAIL_Y + (V ? 29 : 26);
+      const dispY  = RAIL_Y + (V ? 57 : 52);
+      const labUp  = V ? 14 : 16;
 
       // Equilibrium dashed line
       ctx.save();
       ctx.setLineDash([6, 5]); ctx.strokeStyle = C_DISP; ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.moveTo(EQ_X, 44); ctx.lineTo(EQ_X, 206); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(EQ_X, 44); ctx.lineTo(EQ_X, state.values ? 211 : 206); ctx.stroke();
       ctx.restore();
       label('equilibrium', EQ_X, 36, C_DISP);
 
@@ -294,19 +326,39 @@
 
       // Spring force (blue): opposite to displacement, label moves with arrow
       if (Math.abs(F) > 0.05) {
-        const y = RAIL_Y + 26;
+        const y = forceY;
         const tipX = hx - dir * fLen;
+        const sText = V ? 'spring force = ' + fmtN(F) : 'spring force';
         arrow(hx, y, tipX, y, C_SPRING, 4);
-        label('spring force', (hx + tipX) / 2, y - 16, C_SPRING);
+        if (!state.applied) {
+          label(sText, (hx + tipX) / 2, y - labUp, C_SPRING, 'center', V);
+        } else {
+          // Applied force (orange): same row, same length, opposite direction.
+          // Each label sits on its own arrow's side of the handle, so they never overlap.
+          const aText = V ? 'applied force = ' + fmtN(F) : 'applied force';
+          arrow(hx, y, hx + dir * fLen, y, C_APPLIED, 4);
+          const gap = 7, pad = 6;
+          let shift = 0;
+          const aFar = hx + dir * (gap + textW(aText));     // outer end of the applied label
+          const sFar = hx - dir * (gap + textW(sText));     // outer end of the spring label
+          if (Math.max(aFar, sFar) > W - pad) shift = W - pad - Math.max(aFar, sFar);
+          if (Math.min(aFar, sFar) < pad) shift = pad - Math.min(aFar, sFar);
+          label(aText, hx + dir * gap + shift, y - labUp, C_APPLIED, dir > 0 ? 'left' : 'right', V);
+          label(sText, hx - dir * gap + shift, y - labUp, C_SPRING, dir > 0 ? 'right' : 'left', V);
+        }
       }
 
       // Displacement (green): from equilibrium to handle, label moves with arrow
       if (dispMag > 0.5) {
-        const y = RAIL_Y + 52;
+        const y = dispY;
         const tipX = EQ_X + dir * dispMag;
         arrow(EQ_X, y, tipX, y, C_DISP, 4);
-        label('displacement', (EQ_X + tipX) / 2, y - 16, C_DISP);
+        label(V ? 'displacement = ' + fmtM(state.x) : 'displacement',
+              (EQ_X + tipX) / 2, y - labUp, C_DISP, 'center', V);
       }
+
+      // Spring constant caption (only with ?values=1)
+      if (state.values) label('spring constant = ' + state.k + ' N/m', (WALL_X + EQ_X) / 2, 36, '#5f6c7d');
 
       // Hint
       ctx.font = '12px "Segoe UI", system-ui, sans-serif';
@@ -394,6 +446,8 @@
         "default": 320,
         "desc": "Ceiling on auto-reported iframe height (px)"
     },
+  {name:'values', type:'toggle', default:0, desc:'Show numbers: force (N) and displacement (m) on the arrow labels, and the spring constant'},
+  {name:'applied', type:'toggle', default:0, desc:'Also draw the applied force (orange), opposite the spring force'},
   {name:'zoom', type:'toggle', default:0, desc:'Enable zoom/pan controls'},
 ];
 
